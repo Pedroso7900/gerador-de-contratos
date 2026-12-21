@@ -1,6 +1,8 @@
 # Gerador de contratos
 
-Aplicativo desktop de Gabriel Pedroso para demonstrar o preenchimento de contratos de financiamento de caminhões e equipamentos. Recriação em Python e Flet de um projeto desenvolvido na época da Volvo. Os dados e o contrato de exemplo são fictícios. Este projeto de portfólio não é um produto oficial da Volvo, da Mack ou da VCE.
+Aplicativo desktop para demonstrar o preenchimento de contratos de financiamento de caminhões e equipamentos. Recriação em Python e Flet de um projeto desenvolvido na época da Volvo. Os dados e o contrato de exemplo são fictícios. Este projeto de portfólio não é um produto oficial da Volvo, da Mack ou da VCE. Todos dados utilizados nesse sistema estão públicos no site oficial das empresas listadas, nenhuma informação confidencial foi utilizada nesse exemplo.
+https://www.volvotrucks.com.br/pt-br/trucks/models.html
+https://www.volvoce.com/pt-br/products/
 
 ## Teste no Windows
 
