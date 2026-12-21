@@ -1,0 +1,30 @@
+[project]
+name = "truck-finance-contracts"
+version = "1.0.0"
+requires-python = ">=3.12"
+authors = [
+    { name = "Gabriel Pedroso", email = "gabriel.pedroso7900@gmail.com" }
+]
+dependencies = [
+    "flet"
+]
+description = "Gere contratos de financiamento de caminhões em DOCX, valide condições e gerencie registros localmente."
+
+[dependency-groups]
+dev = [
+    "flet-cli",
+    "flet-desktop",
+    "flet-web"
+]
+
+[tool.flet.metadata]
+title = "Contratos de Caminhões"
+
+[tool.flet]
+org = "dev.flet"
+company = "Gabriel Pedroso"
+copyright = "Copyright (C) 2026 by Gabriel Pedroso"
+product = "Contratos de Caminhões"
+
+[tool.flet.app]
+path = "src"
