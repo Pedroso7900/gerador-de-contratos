@@ -1,75 +1,120 @@
-"""Build a minimal, standards-based DOCX document using Python's standard library."""
+import re
+import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from datetime import date
-from html import escape
-from io import BytesIO
-from zipfile import ZIP_DEFLATED, ZipFile
+from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml.ns import qn
 
-from contracts import ContractRecord, TEMPLATES
+from contracts import FIELDS, normalize
+from pdf_export import convert
+
+TOKEN = re.compile(r"\{\{\{\s*([^{}]+?)\s*\}\}\}")
+KEYS = set(FIELDS) | {
+    "registro",
+    "caminhao",
+    "modelo",
+    "taxa_juros",
+    "prazo_anos",
+    "primeiro_pagamento",
+}
 
 
-def _paragraph(text: str, style: str | None = None) -> str:
-    style_xml = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
-    return (
-        f"<w:p>{style_xml}<w:r><w:t xml:space=\"preserve\">"
-        f"{escape(text)}</w:t></w:r></w:p>"
-    )
+def parts(doc):
+    yield doc.element
+    for rel in doc.part.rels.values():
+        if rel.reltype in (RT.HEADER, RT.FOOTER):
+            yield rel.target_part.element
 
 
-def build_contract_docx(record: ContractRecord) -> bytes:
-    template_name, _ = TEMPLATES.get(record.template_id, TEMPLATES["template_1"])
-    contract_date = date.fromisoformat(record.contract_date).strftime("%d/%m/%Y")
-    paragraphs = [
-        _paragraph("CONTRATO DE FINANCIAMENTO DE CAMINHÃO", "Title"),
-        _paragraph(f"Registro: {record.record_id}    |    {template_name}"),
-        _paragraph("1. PARTES", "Heading1"),
-        _paragraph(f"Comprador: {record.buyer_name}"),
-        _paragraph(f"Empresa vendedora: {record.company_name}"),
-        _paragraph("2. BEM FINANCIADO", "Heading1"),
-        _paragraph(f"Veículo: {record.truck_model} ({record.truck_year})"),
-        _paragraph(f"Chassi / VIN: {record.vin}"),
-        _paragraph("3. CONDIÇÕES FINANCEIRAS", "Heading1"),
-        _paragraph(f"Valor financiado: R$ {record.financed_amount}"),
-        _paragraph(f"Taxa de juros anual: {record.interest_rate}%"),
-        _paragraph(f"Prazo: {record.term_years} anos"),
-        _paragraph("4. CONDIÇÕES GERAIS", "Heading1"),
-        _paragraph(
-            {
-                "template_1": "As partes registram nesta minuta as condições comerciais acima. Condições de pagamento, garantias, encargos por atraso e demais disposições deverão ser preenchidas e revisadas pelas partes antes da assinatura.",
-                "template_2": "Comprador e empresa vendedora confirmam que os dados comerciais deste documento representam os termos acordados para a operação, sujeitos à formalização das condições complementares e assinaturas.",
-                "template_3": "As partes deverão formalizar o calendário de pagamentos, a forma de amortização, as garantias aplicáveis, as responsabilidades por tributos e seguros, as condições de quitação antecipada e os procedimentos para inadimplência em instrumento definitivo.",
-            }.get(record.template_id, "As partes registram as condições comerciais acima, sujeitas à revisão e formalização antes da assinatura.")
+def replace(doc, values=None):
+    found = set()
+    for part in parts(doc):
+        for p in part.iter(qn("w:p")):
+            nodes = [
+                n for n in p.iter(qn("w:t")) if next(n.iterancestors(qn("w:p"))) is p
+            ]
+            original = "".join(n.text or "" for n in nodes)
+            rest = TOKEN.sub("", original)
+            if "{{{" in rest or "}}}" in rest:
+                raise ValueError("Chave incompleta no modelo: " + original[:100])
+            # Work backwards so a replacement never shifts earlier offsets.
+            for match in reversed(list(TOKEN.finditer(original))):
+                key = match[1].strip().lower()
+                if key not in KEYS:
+                    raise ValueError("Chave desconhecida no modelo: " + match[0])
+                found.add(key)
+                if values is None:
+                    continue
+                offset = 0
+                for n in nodes:
+                    text = n.text or ""
+                    end = offset + len(text)
+                    if offset < match.end() and end > match.start():
+                        insert = values[key] if offset <= match.start() else ""
+                        n.text = (
+                            text[: max(0, match.start() - offset)]
+                            + insert
+                            + text[max(0, match.end() - offset) :]
+                        )
+                        n.set(qn("xml:space"), "preserve")
+                    offset = end
+                    if offset >= match.end():
+                        break
+    if not found:
+        raise ValueError(
+            "O modelo deve conter pelo menos uma chave, como {{{comprador}}}."
+        )
+    return sorted(found)
+
+
+def read_model(path):
+    if path.suffix.lower() != ".docx" or not path.is_file():
+        raise ValueError("Selecione um arquivo .docx existente na aba Modelos.")
+    try:
+        return Document(path)
+    except Exception as exc:
+        raise ValueError(
+            "Não foi possível abrir o DOCX. Confira o arquivo e a proteção por senha."
+        ) from exc
+
+
+def generate(db, data):
+    values = normalize(data)
+    code = "CTR-" + uuid.uuid4().hex[:12].upper()
+    values["registro"] = code
+    template, folder = db.settings()
+    doc = read_model(template)
+    replace(
+        doc,
+        dict(
+            values,
+            caminhao=values["veiculo"],
+            modelo=values["veiculo"],
+            taxa_juros=values["juros"],
+            prazo_anos=values["prazo"],
+            primeiro_pagamento=values["carencia"],
         ),
-        _paragraph(f"Data: {contract_date}"),
-        _paragraph(""),
-        _paragraph("________________________________        ________________________________"),
-        _paragraph(f"{record.buyer_name}                                      {record.company_name}"),
-    ]
-    document = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-        f"<w:body>{''.join(paragraphs)}"
-        '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
-        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>'
-        "</w:sectPr></w:body></w:document>"
     )
-    content_types = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-        "</Types>"
-    )
-    relationships = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-        "</Relationships>"
-    )
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", content_types)
-        archive.writestr("_rels/.rels", relationships)
-        archive.writestr("word/document.xml", document)
-    return output.getvalue()
+    folder.mkdir(parents=True, exist_ok=True)
+    word, pdf = (folder / (code + ext) for ext in (".docx", ".pdf"))
+    with TemporaryDirectory(dir=folder) as temp:
+        source = Path(temp) / word.name
+        target = Path(temp) / pdf.name
+        doc.save(source)
+        engine = convert(source, target)
+        if word.exists() or pdf.exists():
+            raise FileExistsError("ID já usado. Tente novamente.")
+        source.rename(word)
+        try:
+            target.rename(pdf)
+            try:
+                db.save(values, template, word, pdf, engine)
+            except Exception:
+                pdf.unlink()
+                raise
+        except Exception:
+            word.unlink()
+            raise
+    return word, pdf, engine
